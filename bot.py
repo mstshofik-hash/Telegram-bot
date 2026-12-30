@@ -12,6 +12,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS unique_website ON users(website COLLATE NOCASE
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, action TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS support(admin_msg INTEGER PRIMARY KEY, user_id INTEGER);
+CREATE TABLE IF NOT EXISTS support_sessions(user_id INTEGER PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS setting_entities(key TEXT PRIMARY KEY, entities TEXT NOT NULL);
 '''); conn.commit()
 def sql(q,args=()):
  c=conn.execute(q,args); conn.commit(); return c
@@ -31,10 +33,21 @@ def api(method,**kw):
   raise RuntimeError(msg) from None
  if not out.get('ok'): raise RuntimeError(out.get('description','API error'))
  return out['result']
-def send(uid,text,markup=None):
+def send(uid,text,markup=None,entities=None):
  kw={'chat_id':uid,'text':text}
  if markup: kw['reply_markup']=markup
+ if entities: kw['entities']=entities
  return api('sendMessage',**kw)
+def send_setting(uid,key,markup=None):
+ r=one('SELECT entities FROM setting_entities WHERE key=?',(key,))
+ return send(uid,setting(key),markup,json.loads(r['entities']) if r else None)
+def support_session(uid): return one('SELECT * FROM support_sessions WHERE user_id=?',(uid,))
+def support_keyboard():
+ return {'keyboard':[[styled({'text':get('name_endsupport','🔚 END Live')},'endsupport')]],'resize_keyboard':True,'is_persistent':True}
+def end_support(uid):
+ sql('DELETE FROM support_sessions WHERE user_id=?',(uid,)); state(uid)
+ send(uid,'✅ Live Support শেষ হয়েছে।',menu())
+
 def safe(uid,text,markup=None):
  try: return send(uid,text,markup)
  except Exception as e: logging.warning('send failed: %s',e)
@@ -56,11 +69,11 @@ def menu():
   if icon: b['icon_custom_emoji_id']=icon
   rows.append([b])
  return {'keyboard':rows,'resize_keyboard':True,'is_persistent':True}
-def main(uid): send(uid,get('main','🏠 Main Menu — একটি অপশন বেছে নিন।'),menu())
+def main(uid): send_setting(uid,'main',menu()) if get('main') else send(uid,'🏠 Main Menu — একটি অপশন বেছে নিন।',menu())
 def welcome(uid):
  url=get('url',''); rows=[]
  if url: rows=[[styled({'text':get('name_create','🌐 Create Account'),'url':url},'create')]]
- send(uid,get('welcome','👋 স্বাগতম!\nপ্রথমে ওয়েবসাইটে অ্যাকাউন্ট তৈরি করুন। তারপর ওয়েবসাইটের ইউজারনেম এখানে পাঠান। অ্যাডমিন অনুমোদন দিলে বট ব্যবহার করতে পারবেন।'),inline(rows) if rows else None)
+ send(uid,get('welcome','👋 স্বাগতম!\nপ্রথমে ওয়েবসাইটে অ্যাকাউন্ট তৈরি করুন। তারপর ওয়েবসাইটের ইউজারনেম এখানে পাঠান। অ্যাডমিন অনুমোদন দিলে বট ব্যবহার করতে পারবেন।'),inline(rows) if rows else None, json.loads(one('SELECT entities FROM setting_entities WHERE key=?',('welcome',))['entities']) if one('SELECT entities FROM setting_entities WHERE key=?',('welcome',)) else None)
 def user(uid): return one('SELECT * FROM users WHERE id=?',(uid,))
 def count(uid): return one("SELECT COUNT(*) n FROM users WHERE ref=? AND status='approved' AND banned=0",(uid,))['n']
 def admin(): return inline([[btn('📝 Welcome / Messages','a:messages'),btn('🔘 Button Management','a:buttons')],[btn('🎁 Redeem Management','a:redeem'),btn('📢 Broadcast','a:broadcast')],[btn('🛠 Support Message','a:edit:supportmsg'),btn('📢 Official Channel','a:channel')],[btn('📋 Pending Verification','a:pending'),btn('📊 Statistics','a:stats')],[btn('🚫 Ban / Unban','a:ban')]])
@@ -77,15 +90,15 @@ def submit(uid,name):
  if not name: return send(uid,'সঠিক ইউজারনেম পাঠান।')
  r=one('SELECT id FROM users WHERE website=? COLLATE NOCASE',(name,))
  if r: return send(uid,'❌ This username is already in use.')
- sql("UPDATE users SET website=?,status='pending' WHERE id=?",(name,uid)); send(uid,setting('pending'))
+ sql("UPDATE users SET website=?,status='pending' WHERE id=?",(name,uid)); send_setting(uid,'pending')
  safe(OWNER,f'📋 Verification request\nTelegram ID: {uid}\nTelegram: @{user(uid)["tg"] or "—"}\nWebsite: {name}\nReferrer: {user(uid)["ref"] or "—"}',inline([[btn('🟢 Approve',f'v:yes:{uid}:{fingerprint(name)}'),btn('🔴 Reject',f'v:no:{uid}:{fingerprint(name)}')]]))
 def verify(uid,yes):
  u=user(uid)
  if not u or u['status']!='pending': return 'Already processed'
  if yes:
-  sql("UPDATE users SET status='approved' WHERE id=?",(uid,)); safe(uid,setting('approved')); main(uid)
+  sql("UPDATE users SET status='approved' WHERE id=?",(uid,)); send_setting(uid,'approved'); main(uid)
  else:
-  sql("UPDATE users SET status='rejected',website=NULL WHERE id=?",(uid,)); safe(uid,setting('rejected'))
+  sql("UPDATE users SET status='rejected',website=NULL WHERE id=?",(uid,)); send_setting(uid,'rejected')
  return 'Approved' if yes else 'Rejected'
 def cb(c):
  uid=c['from']['id']; data=c.get('data',''); mid=c.get('message',{}).get('message_id')
@@ -111,7 +124,7 @@ def cb(c):
  if a=='edit':
   k=parts[2]; state(uid,'edit',k); return send(uid,f'{labels[k]}\nCurrent: {setting(k) or "—"}\nনতুন লেখা পাঠান। /cancel')
  if a=='buttons':
-  return send(uid,'🔘 Button Management',inline([[btn(get('name_'+k,{'support':'Live Support','channel':'Official Channel','redeem':'Redeem Code','create':'Create Account','join':'Join Channel','copy':'Copy Redeem Code'}[k]),'a:button:'+k)] for k in ['support','channel','redeem','create','join','copy']]+[[btn('⬅ Admin','a:home')]]))
+  return send(uid,'🔘 Button Management',inline([[btn(get('name_'+k,{'support':'Live Support','channel':'Official Channel','redeem':'Redeem Code','create':'Create Account','join':'Join Channel','copy':'Copy Redeem Code','endsupport':'END Live'}[k]),'a:button:'+k)] for k in ['support','channel','redeem','create','join','copy','endsupport']]+[[btn('⬅ Admin','a:home')]]))
  if a=='button':
   k=parts[2]; return send(uid,'Button settings',inline([[btn('✨ Set Premium Emoji','a:emoji:'+k),btn('🗑 Remove Emoji','a:noemoji:'+k)],[btn('✏️ Rename','a:rename:'+k)],[btn('🔵 Primary','a:color:'+k+':primary'),btn('🟢 Success','a:color:'+k+':success')],[btn('🔴 Danger','a:color:'+k+':danger'),btn('⚪ Default','a:color:'+k+':default')],[btn('⬅ Buttons','a:buttons')]]))
  if a=='emoji':
@@ -142,7 +155,7 @@ def cb(c):
   return send(uid,'Banned page '+str(page+1),inline([[btn('Previous',f'a:banned:{max(0,page-1)}'),btn('Next',f'a:banned:{page+1}')],[btn('Admin','a:home')]]))
 def handle(m):
  if m.get('chat',{}).get('type')!='private': return
- uid=m['from']['id']; tg=m['from'].get('username',''); text=m.get('text','').strip(); mid=m['message_id']
+ uid=m['from']['id']; tg=m['from'].get('username',''); text=m.get('text',''); mid=m['message_id']
  if not user(uid):
   ref=None
   if text.startswith('/start '):
@@ -161,7 +174,7 @@ def handle(m):
   if reply:
    s=one('SELECT user_id FROM support WHERE admin_msg=?',(reply,))
    if s:
-    api('copyMessage',chat_id=s['user_id'],from_chat_id=uid,message_id=mid); return send(uid,'Reply sent')
+    api('copyMessage',chat_id=s['user_id'],from_chat_id=uid,message_id=mid); sql('UPDATE support_sessions SET sent=0 WHERE user_id=?',(s['user_id'],)); return send(uid,'Reply sent')
   s=st(uid)
   if s and s['action']:
    a,k=s['action'],s['data']
@@ -177,7 +190,11 @@ def handle(m):
     if not text: return send(uid,'Text পাঠান।')
     if k in ('url','channelurl') and not isurl(text): return send(uid,'Valid https:// URL পাঠান।')
     if k=='target' and (not text.isdigit() or not 1<=int(text)<=100000): return send(uid,'১ বা তার বেশি সংখ্যা পাঠান।')
-    put(k,text); state(uid); return send(uid,'✅ Updated',admin())
+    put(k,text)
+    sql('DELETE FROM setting_entities WHERE key=?',(k,))
+    if k not in ('url','channelurl','target','code') and m.get('entities'):
+     sql('INSERT OR REPLACE INTO setting_entities VALUES(?,?)',(k,json.dumps(m['entities'],ensure_ascii=False)))
+    state(uid); return send(uid,'✅ Updated',admin())
    if a=='emoji':
     ids=[e.get('custom_emoji_id','') for e in m.get('entities',[]) if e.get('type')=='custom_emoji']
     eid=ids[0] if len(ids)==1 else text
@@ -194,23 +211,38 @@ def handle(m):
     t=user(int(text)); state(uid)
     if not t: return send(uid,'User not found',admin())
     return send(uid,f'ID: {t["id"]}\nTelegram: @{t["tg"] or "—"}\nWebsite: {t["website"] or "—"}',inline([[btn('Ban',f'b:ban:{t["id"]}'),btn('Unban',f'b:unban:{t["id"]}')]]))
+ session=support_session(uid)
+ if session:
+  if text==get('name_endsupport','🔚 END Live'):
+   return end_support(uid)
+  if text.startswith('/') or text in (get('name_support','🛠 Live Support'),get('name_channel','📢 Official Channel'),get('name_redeem','🎁 Redeem Code')):
+   return send(uid,'আগে 🔚 END Live চাপ দিয়ে সাপোর্ট শেষ করুন।',support_keyboard())
+  if session['sent']>=10:
+   return send(uid,'⚠️ আপনি সর্বোচ্চ ১০টি মেসেজ পাঠিয়েছেন। সাপোর্টের উত্তরের জন্য অপেক্ষা করুন।',support_keyboard())
+  try:
+   r=api('copyMessage',chat_id=OWNER,from_chat_id=uid,message_id=mid)
+   sql('INSERT OR REPLACE INTO support VALUES(?,?)',(r['message_id'],uid))
+   sql('UPDATE support_sessions SET sent=sent+1 WHERE user_id=?',(uid,))
+   return send(uid,'✅ আপনার মেসেজ সাপোর্টে পাঠানো হয়েছে।',support_keyboard())
+  except Exception as e:
+   logging.warning('Support copy failed: %s',e); return send(uid,'মেসেজ পাঠানো যায়নি। আবার চেষ্টা করুন।',support_keyboard())
  if text.startswith('/start'):
   if u['status']=='approved': return main(uid)
-  if u['status']=='pending': return send(uid,setting('pending'))
+  if u['status']=='pending': return send_setting(uid,'pending')
   return welcome(uid)
- if u['status']=='pending': return send(uid,setting('pending'))
+ if u['status']=='pending': return send_setting(uid,'pending')
  if u['status']!='approved':
   if text and not text.startswith('/'): return submit(uid,text)
   return welcome(uid)
  s=st(uid)
  if text==get('name_support','🛠 Live Support'):
-  state(uid,'support'); return send(uid,setting('supportmsg'))
+  sql('INSERT OR IGNORE INTO support_sessions(user_id,sent) VALUES(?,0)',(uid,)); state(uid,'support'); return send_setting(uid,'supportmsg',support_keyboard())
  if text==get('name_channel','📢 Official Channel'):
   state(uid); url=get('channelurl'); rows=[[styled({'text':get('name_join','🔗 Join Channel'),'url':url},'join')]] if url else []
-  return send(uid,setting('channelmsg'),inline(rows) if rows else None)
+  return send_setting(uid,'channelmsg',inline(rows) if rows else None)
  if text==get('name_redeem','🎁 Redeem Code'):
   state(uid); n=count(uid); target=int(setting('target')); me=api('getMe')['username']; link=f'https://t.me/{me}?start={uid}'
-  msg=f'{setting("redeemmsg")}\nApproved referrals: {n}/{target}\nReferral link: {link}'
+  send_setting(uid,'redeemmsg'); msg=f'Approved referrals: {n}/{target}\nReferral link: {link}'
   code=get('code')
   if n>=target and code:
    return send(uid,msg+'\n🎁 আপনার রিডিম কোড:',inline([[{**styled({'text':get('name_copy','📋 Copy Redeem Code'),'copy_text':{'text':code}},'copy')}]]))
