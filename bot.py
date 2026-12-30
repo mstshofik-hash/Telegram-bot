@@ -41,6 +41,8 @@ def safe(uid,text,markup=None):
 def inline(rows): return {'inline_keyboard':rows}
 def btn(t,cb): return {'text':t,'callback_data':cb}
 def styled(button,key):
+ icon=get('emoji_'+key,'')
+ if icon: button['icon_custom_emoji_id']=icon
  style=get('color_'+key,'default')
  if style!='default': button['style']=style
  return button
@@ -50,6 +52,8 @@ def menu():
   b={'text':get('name_'+k,{'support':'🛠 Live Support','channel':'📢 Official Channel','redeem':'🎁 Redeem Code'}[k])}
   style=get('color_'+k,'default')
   if style!='default': b['style']=style
+  icon=get('emoji_'+k,'')
+  if icon: b['icon_custom_emoji_id']=icon
   rows.append([b])
  return {'keyboard':rows,'resize_keyboard':True,'is_persistent':True}
 def main(uid): send(uid,get('main','🏠 Main Menu — একটি অপশন বেছে নিন।'),menu())
@@ -107,9 +111,13 @@ def cb(c):
  if a=='edit':
   k=parts[2]; state(uid,'edit',k); return send(uid,f'{labels[k]}\nCurrent: {setting(k) or "—"}\nনতুন লেখা পাঠান। /cancel')
  if a=='buttons':
-  return send(uid,'🔘 Button Management',inline([[btn(get('name_'+k,{'support':'Live Support','channel':'Official Channel','redeem':'Redeem Code','create':'Create Account','join':'Join Channel'}[k]),'a:button:'+k)] for k in ['support','channel','redeem','create','join']]+[[btn('⬅ Admin','a:home')]]))
+  return send(uid,'🔘 Button Management',inline([[btn(get('name_'+k,{'support':'Live Support','channel':'Official Channel','redeem':'Redeem Code','create':'Create Account','join':'Join Channel','copy':'Copy Redeem Code'}[k]),'a:button:'+k)] for k in ['support','channel','redeem','create','join','copy']]+[[btn('⬅ Admin','a:home')]]))
  if a=='button':
-  k=parts[2]; return send(uid,'Button settings',inline([[btn('✏️ Rename','a:rename:'+k)],[btn('🔵 Primary','a:color:'+k+':primary'),btn('🟢 Success','a:color:'+k+':success')],[btn('🔴 Danger','a:color:'+k+':danger'),btn('⚪ Default','a:color:'+k+':default')],[btn('⬅ Buttons','a:buttons')]]))
+  k=parts[2]; return send(uid,'Button settings',inline([[btn('✨ Set Premium Emoji','a:emoji:'+k),btn('🗑 Remove Emoji','a:noemoji:'+k)],[btn('✏️ Rename','a:rename:'+k)],[btn('🔵 Primary','a:color:'+k+':primary'),btn('🟢 Success','a:color:'+k+':success')],[btn('🔴 Danger','a:color:'+k+':danger'),btn('⚪ Default','a:color:'+k+':default')],[btn('⬅ Buttons','a:buttons')]]))
+ if a=='emoji':
+  state(uid,'emoji',parts[2]); return send(uid,'একটি Premium Custom Emoji পাঠান অথবা তার numeric custom emoji ID পাঠান। /cancel')
+ if a=='noemoji':
+  put('emoji_'+parts[2],''); return send(uid,'Emoji removed',admin())
  if a=='rename': state(uid,'rename',parts[2]); return send(uid,'নতুন বাটনের নাম পাঠান। /cancel')
  if a=='color': put('color_'+parts[2],parts[3]); return send(uid,'Color updated',admin())
  if a=='broadcast': state(uid,'broadcast'); return send(uid,'সব ইউজারকে পাঠানোর মেসেজ পাঠান। /cancel')
@@ -170,6 +178,14 @@ def handle(m):
     if k in ('url','channelurl') and not isurl(text): return send(uid,'Valid https:// URL পাঠান।')
     if k=='target' and (not text.isdigit() or not 1<=int(text)<=100000): return send(uid,'১ বা তার বেশি সংখ্যা পাঠান।')
     put(k,text); state(uid); return send(uid,'✅ Updated',admin())
+   if a=='emoji':
+    ids=[e.get('custom_emoji_id','') for e in m.get('entities',[]) if e.get('type')=='custom_emoji']
+    eid=ids[0] if len(ids)==1 else text
+    if not eid.isdigit(): return send(uid,'একটি Premium Emoji অথবা numeric ID পাঠান।')
+    try:
+     if not api('getCustomEmojiStickers',custom_emoji_ids=[eid]): return send(uid,'Emoji ID পাওয়া যায়নি।')
+    except Exception: return send(uid,'Emoji ID যাচাই করা যায়নি। আবার চেষ্টা করুন।')
+    put('emoji_'+k,eid); state(uid); return send(uid,'✅ Premium emoji updated',admin())
    if a=='rename':
     if not text or len(text)>64: return send(uid,'১–৬৪ অক্ষরের নাম পাঠান।')
     put('name_'+k,text); state(uid); return send(uid,'✅ Updated',admin())
@@ -197,7 +213,7 @@ def handle(m):
   msg=f'{setting("redeemmsg")}\nApproved referrals: {n}/{target}\nReferral link: {link}'
   code=get('code')
   if n>=target and code:
-   return send(uid,msg+'\n🎁 আপনার রিডিম কোড:',inline([[{'text':'📋 Copy Redeem Code','copy_text':{'text':code}}]]))
+   return send(uid,msg+'\n🎁 আপনার রিডিম কোড:',inline([[{**styled({'text':get('name_copy','📋 Copy Redeem Code'),'copy_text':{'text':code}},'copy')}]]))
   return send(uid,msg+'\n🔒 Code locked' if n<target else msg+'\nকোড এখনো সেট করা হয়নি।')
  if s and s['action']=='support':
   r=api('copyMessage',chat_id=OWNER,from_chat_id=uid,message_id=mid)
